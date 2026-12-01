@@ -1,4 +1,4 @@
-name: Deploy Application
+name: MERN Application CI/CD
 
 on:
   push:
@@ -7,114 +7,33 @@ on:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
 
     steps:
-      - name: Deploy and Notify
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ec2-user
-          key: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
-          script_stop: false
-          command_timeout: 60m
+      - name: Checkout source code
+        uses: actions/checkout@v4
 
-          script: |
-            REPO="${{ github.repository }}"
-            BRANCH="${{ github.ref_name }}"
-            WORKFLOW="${{ github.workflow }}"
-            WEBHOOK="${{ secrets.ROCKETCHAT_WEBHOOK }}"
+      - name: Deploy backend source
+        run: |
+          cp -a backend/. /home/devops/projects/mern-platform/hari-event/backend/
 
-            notify_failure() {
+      - name: Install backend dependencies
+        working-directory: /home/devops/projects/mern-platform/hari-event/backend
+        run: npm ci --legacy-peer-deps
 
-              STAGE="$1"
-              LOGFILE="$2"
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
 
-              LOGS=$(tail -20 "$LOGFILE" | tr '"' "'" )
+      - name: Deploy frontend build
+        run: |
+          mkdir -p /home/devops/projects/mern-platform/hari-event/frontend/dist
+          rm -rf /home/devops/projects/mern-platform/hari-event/frontend/dist/*
+          cp -a frontend/dist/. /home/devops/projects/mern-platform/hari-event/frontend/dist/
 
-              TEXT="🚨 CI/CD FAILURE
-
-Repository : $REPO
-Branch     : $BRANCH
-Workflow   : $WORKFLOW
-
-Failed Stage : $STAGE
-
-Logs
-----------------------------------------
-$LOGS
-----------------------------------------"
-
-              python3 -c '
-import json,os
-print(json.dumps({"text": os.environ["TEXT"]}))
-' > /tmp/rocket.json
-
-              curl -s \
-                -H "Content-Type: application/json" \
-                -X POST \
-                --data @/tmp/rocket.json \
-                "$WEBHOOK"
-
-              exit 1
-            }
-
-            notify_success() {
-
-              TEXT="✅ DEPLOYMENT SUCCESSFUL
-
-Repository : $REPO
-Branch     : $BRANCH
-Workflow   : $WORKFLOW
-
-Git Pull               : SUCCESS
-Backend Install        : SUCCESS
-Frontend Install       : SUCCESS
-Frontend Build         : SUCCESS
-PM2 Backend Restart    : SUCCESS
-PM2 Frontend Restart   : SUCCESS"
-
-              export TEXT
-
-              python3 -c '
-import json,os
-print(json.dumps({"text": os.environ["TEXT"]}))
-' > /tmp/rocket.json
-
-              curl -s \
-                -H "Content-Type: application/json" \
-                -X POST \
-                --data @/tmp/rocket.json \
-                "$WEBHOOK"
-            }
-
-            cd /home/ec2-user/hari-event || notify_failure "Repository Access" /etc/hosts
-
-            git fetch origin > /tmp/git.log 2>&1
-            [ $? -eq 0 ] || notify_failure "Git Fetch" /tmp/git.log
-
-            git reset --hard origin/main >> /tmp/git.log 2>&1
-            [ $? -eq 0 ] || notify_failure "Git Reset" /tmp/git.log
-
-            cd backend
-
-            npm install --legacy-peer-deps > /tmp/backend.log 2>&1
-            [ $? -eq 0 ] || notify_failure "Backend Install" /tmp/backend.log
-
-            cd ../frontend
-
-            npm install --legacy-peer-deps > /tmp/frontend-install.log 2>&1
-            [ $? -eq 0 ] || notify_failure "Frontend Install" /tmp/frontend-install.log
-
-            npm run build > /tmp/frontend-build.log 2>&1
-            [ $? -eq 0 ] || notify_failure "Frontend Build" /tmp/frontend-build.log
-
-            pm2 restart hari-event-backend > /tmp/pm2-backend.log 2>&1
-            [ $? -eq 0 ] || notify_failure "PM2 Backend Restart" /tmp/pm2-backend.log
-
-            pm2 restart hari-event-frontend > /tmp/pm2-frontend.log 2>&1
-            [ $? -eq 0 ] || notify_failure "PM2 Frontend Restart" /tmp/pm2-frontend.log
-
-            pm2 save > /tmp/pm2-save.log 2>&1
-
-            notify_success
+      - name: Restart backend with PM2
+        run: |
+          pm2 restart mern-backend --update-env
+          pm2 save
